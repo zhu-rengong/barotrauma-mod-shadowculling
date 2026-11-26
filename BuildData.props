@@ -1,11 +1,12 @@
-﻿<Project>
+<Project>
   <PropertyGroup>
     <ModName>ShadowCulling</ModName>
+    <!-- Used for the RepositoryUrl assembly metadata injected in SharedItems.props (plugin metadata). -->
     <RepositoryURL>https://github.com/zhu-rengong/barotrauma-mod-shadowculling</RepositoryURL>
     <UsePublicizedAssemblies>true</UsePublicizedAssemblies>
   </PropertyGroup>
 
-  <Import Project="UserBuildData.props" />
+  <Import Project="UserBuildData.props" Condition="Exists('UserBuildData.props')" />
 
   <Import Project="SharedProject\SharedProject.projitems" Label="Shared" />
   <Import Project="SharedProject\SharedItems.props" />

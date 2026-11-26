@@ -1,4 +1,4 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <PlatformName>Mac</PlatformName>
     <DefineConstants>$(DefineConstants);MAC</DefineConstants>

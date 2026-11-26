@@ -1,4 +1,4 @@
-﻿<Project>
+<Project>
   <PropertyGroup>
     <PlatformTarget>x64</PlatformTarget>
     <Platforms>x64</Platforms>
@@ -29,7 +29,9 @@
   <ItemGroup>
     <PackageReference Include="System.Collections.Immutable" Version="9.0.0" />
     <PackageReference Include="Barotrauma.ReferenceAssemblies.Libraries" Version="*-*" />
-    <PackageReference Include="HarmonyX" Version="2.15.0" />
+    <!-- Declares IgnoresAccessChecksToAttribute, which AssemblySettings.cs needs; a patch added later goes through
+         the host's IHarmonyProvider rather than a Harmony instance of the mod's own. -->
+    <PackageReference Include="HarmonyX" Version="2.16.0" />
   </ItemGroup>
 
   <Import Project="..\References.props" />
