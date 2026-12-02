@@ -157,22 +157,34 @@ public partial class Plugin
         ResetCullingStats();
     }
 
-    /// <summary>Clears all culling data if the state is dirty.</summary>
     public static void TryClearAll()
     {
         if (isCullingStateDirty)
         {
-            Array.Clear(validShadowBuffer);
-            hullsForCulling.Clear();
-            entitiesForCulling.Clear();
-            charactersForCulling.Clear();
-            entityVisibleExtents.Clear();
-            entityHull.Clear();
-            isEntityCulled.Clear();
-            previousViewInterpolatedPosition = null;
+            ClearCullingState();
             DebugConsole.NewMessage("Culling data cleared!");
-            isCullingStateDirty = false;
         }
+    }
+
+    private static void ClearCullingState()
+    {
+        Array.Clear(validShadowBuffer);
+        Array.Clear(shadowQuadrants);
+        Array.Clear(occluderNeighborReachSquared);
+        sortedShadowIndices.Clear();
+        shadowIndexLinkedList.Clear();
+        shadowClippingOccluders.Clear();
+        predictableOccluderStart.Clear();
+        predictableOccluderEnd.Clear();
+        hullsForCulling.Clear();
+        entitiesForCulling.Clear();
+        charactersForCulling.Clear();
+        entityVisibleExtents.Clear();
+        entityHull.Clear();
+        isEntityCulled.Clear();
+        previousViewInterpolatedPosition = null;
+        isCullingStateDirty = false;
+        ResetCullingStats();
     }
 
     public static void CacheStructureVisibleExtents(Structure structure, Vector2 max, Vector2 min)
