@@ -25,5 +25,15 @@ public partial class Plugin
             {
                 DebugDrawingEnabled = !DebugDrawingEnabled;
             });
+
+        DebugConsole.RegisterCommand(
+             command: "shadowcullingstats",
+            helpMessage: "Prints shadow culling performance statistics and resets the measurement window",
+            flags: CommandFlags.DoNotRelayToServer,
+            onCommandExecuted: (string[] args) =>
+            {
+                LogCullingStats();
+                lastPerformanceLogTime = Timing.TotalTime;
+            });
     }
 }
