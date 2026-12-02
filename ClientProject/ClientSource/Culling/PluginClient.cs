@@ -157,6 +157,11 @@ public partial class Plugin
         ResetCullingStats();
     }
 
+    public partial void DisposeProjectSpecific()
+    {
+        ClearCullingState();
+    }
+
     public static void TryClearAll()
     {
         if (isCullingStateDirty)
