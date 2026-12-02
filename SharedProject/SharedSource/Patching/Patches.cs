@@ -32,7 +32,6 @@ public static partial class Patches
     private static void MainViewportDrawStart()
     {
         Plugin.IsDrawingInMainViewport = true;
-        Plugin.RecordFrame();
         Plugin.TicksUntilNextCull++;
         if (Plugin.LastCullingUpdateTime <= Timing.TotalTime - Plugin.CullingInterval)
         {
@@ -45,18 +44,12 @@ public static partial class Patches
         Plugin.IsDrawingInMainViewport = false;
         if (Plugin.IsCullPerformable)
         {
-            int ticksSinceCull = Math.Max(1, Plugin.TicksUntilNextCull);
             Plugin.TicksUntilNextCull = 0;
             Plugin.LastCullingUpdateTime = Timing.TotalTime;
             Plugin.IsCullPerformable = false;
 
             GameMain.PerformanceCounter.AddElapsedTicks("Draw:ShadowCulling", Plugin.CullTickAccumulator);
             Plugin.CullTickAccumulator = 0;
-
-            if (Plugin.DebugLoggingEnabled)
-            {
-                Plugin.PublishStagePerformanceCounters(ticksSinceCull);
-            }
         }
     }
 
@@ -114,8 +107,8 @@ public static partial class Patches
             var originalPredicate = predicate;
 
             predicate = originalPredicate == null
-                ? entity => !Plugin.IsCulledForEntityDraw(entity)
-                : entity => !Plugin.IsCulledForEntityDraw(entity) && originalPredicate(entity);
+                ? entity => !Plugin.IsEntityCulled.GetValue(entity)
+                : entity => !Plugin.IsEntityCulled.GetValue(entity) && originalPredicate(entity);
         }
     }
 
@@ -126,7 +119,7 @@ public static partial class Patches
         {
             return true;
         }
-        return !Plugin.IsCulledForCharacterDraw(__instance);
+        return !Plugin.IsEntityCulled.GetValue(__instance);
     }
 
     [HarmonyPatch(typeof(Entity), nameof(Entity.RemoveAll)), HarmonyFinalizer]

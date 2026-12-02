@@ -20,64 +20,12 @@ public partial class Plugin
     private static int ParallelTolerance => (int)(PartitionRangeSize * 1.5);
     public static int ParallelismLevel => Math.Min(Environment.ProcessorCount, 4);
 
-    private const int StageCollect = 0;
-    private const int StageFilter = 1;
-    private const int StagePredict = 2;
-    private const int StageEntitiesHull = 3;
-    private const int StageEntitiesMapEntity = 4;
-    private const int StageEntitiesCharacter = 5;
-    private const int StageCount = 6;
-
     private static Stopwatch cullingPerformanceTimer = new();
     public static bool IsCullPerformable;
     public static double LastCullingUpdateTime;
     public static int TicksUntilNextCull;
     public static long CullTickAccumulator;
     private static double lastPerformanceLogTime;
-
-    private static readonly long[] stageTicks = new long[StageCount];
-    private static readonly long[] stageMaxTicks = new long[StageCount];
-    private static readonly long[] lastStageTicks = new long[StageCount];
-    private static readonly long[] stageAllocatedBytes = new long[StageCount];
-    private static long workerAllocatedBytes;
-    private static int windowCullCount;
-    private static int windowFrameCount;
-    private static long windowTotalTicks;
-    private static long windowTotalMaxTicks;
-    private static int windowGen0Baseline;
-    private static int cullingThreadId;
-    private static bool profilingActive;
-
-    private static long statHullsScanned;
-    private static long statHullsRejectedByView;
-    private static long statDoorsSkipped;
-    private static long statShadowsCollected;
-    private static long statFilterPairs;
-    private static long statFilterRedundantPairs;
-    private static long statFilterClips;
-    private static long statFilterEarlyBreaks;
-    private static long statFilterSurvivors;
-    private static long statPredictStart;
-    private static long statPredictEnd;
-    private static long statPredictChecks;
-    private static long statPredictBlocked;
-    private static long statPredictApplied;
-    private static long statPredictSkipInterval;
-    private static long statPredictSkipVelocity;
-    private static long statHullCandidates;
-    private static long statEntityCandidates;
-    private static long statCharacterCandidates;
-    private static long statHullCulled;
-    private static long statNonHullCulled;
-    private static long statEntityPairs;
-    private static long statEntityQuadrantRejects;
-    private static long statEntityClips;
-    private static long statEntityEarlyBreaks;
-
-    public static long PredicateCalls;
-    public static long PredicateHits;
-    public static long CharacterDrawCalls;
-    public static long CharacterDrawHits;
 
     private static Shadow[] validShadowBuffer = new Shadow[512];
     private static int[] integerRangeBuffer = Enumerable.Range(0, validShadowBuffer.Length).ToArray();
@@ -153,8 +101,6 @@ public partial class Plugin
             new(Quadrant.LeftBottom, new RayRange(Vector2.Zero, -Vector2.UnitX, -Vector2.UnitY)),
             new(Quadrant.RightBottom, new RayRange(Vector2.Zero, Vector2.UnitX, -Vector2.UnitY)),
         ];
-
-        ResetCullingStats();
     }
 
     public partial void DisposeProjectSpecific()
@@ -189,7 +135,6 @@ public partial class Plugin
         isEntityCulled.Clear();
         previousViewInterpolatedPosition = null;
         isCullingStateDirty = false;
-        ResetCullingStats();
     }
 
     public static void CacheStructureVisibleExtents(Structure structure, Vector2 max, Vector2 min)
@@ -206,20 +151,16 @@ public partial class Plugin
         cullingPerformanceTimer.Stop();
         CullTickAccumulator += cullingPerformanceTimer.ElapsedTicks / TicksUntilNextCull;
 
-        if (success && DebugLoggingEnabled)
+        if (success && DebugLoggingEnabled && Timing.TotalTime - lastPerformanceLogTime >= 2.0f)
         {
-            long elapsedTicks = cullingPerformanceTimer.ElapsedTicks;
-            windowCullCount++;
-            windowTotalTicks += elapsedTicks;
-            if (elapsedTicks > windowTotalMaxTicks) { windowTotalMaxTicks = elapsedTicks; }
-            statShadowsCollected += validShadowNumber;
-            statFilterSurvivors += sortedShadowIndices.Count;
-
-            if (Timing.TotalTime - lastPerformanceLogTime >= 2.0f)
-            {
-                LogCullingStats();
-                lastPerformanceLogTime = Timing.TotalTime;
-            }
+            float averageCullingTime = GameMain.PerformanceCounter.GetAverageElapsedMillisecs("Draw:ShadowCulling");
+            DebugConsole.NewMessage(
+                $"Mean: {averageCullingTime:F2}ms | " +
+                $"Cull(Hull): {totalHullCulled}/{hullsForCulling.Count} | " +
+                $"Cull(NonHull): {totalNonHullCulled}/{entitiesForCulling.Count + charactersForCulling.Count} | " +
+                $"Shadows: {sortedShadowIndices.Count}/{validShadowNumber} | " +
+                $"ClipPool: {segmentListPool.Statistics}");
+            lastPerformanceLogTime = Timing.TotalTime;
         }
 
         bool DoCull(out int validShadowNumber)
@@ -232,37 +173,14 @@ public partial class Plugin
                 return false;
             }
 
-            bool profiling = DebugLoggingEnabled;
-            cullingThreadId = Environment.CurrentManagedThreadId;
-            long stageStart = profiling ? Stopwatch.GetTimestamp() : 0;
-            long allocStart = profiling ? GC.GetAllocatedBytesForCurrentThread() : 0;
-
             Vector2 viewTargetPosition = ViewPosHijacked;
             _ = GetViewInterpolatedPosition(viewTarget, viewTargetPosition, out Vector2 viewDirection);
 
             UpdateQuadrantOrigins(viewTargetPosition);
 
             CollectVisibleShadows(viewTargetPosition, camera, out validShadowNumber);
-            if (profiling)
-            {
-                RecordStage(StageCollect, stageStart, allocStart);
-                stageStart = Stopwatch.GetTimestamp();
-                allocStart = GC.GetAllocatedBytesForCurrentThread();
-            }
-
             FilterOutOccludedShadows();
-            if (profiling)
-            {
-                RecordStage(StageFilter, stageStart, allocStart);
-                stageStart = Stopwatch.GetTimestamp();
-                allocStart = GC.GetAllocatedBytesForCurrentThread();
-            }
-
             ApplyShadowPrediction(viewTargetPosition, viewDirection);
-            if (profiling)
-            {
-                RecordStage(StagePredict, stageStart, allocStart);
-            }
 
             CullEntities(camera);
 
@@ -270,140 +188,6 @@ public partial class Plugin
 
             return true;
         }
-    }
-
-    public static bool IsCulledForEntityDraw(Entity entity)
-    {
-        PredicateCalls++;
-        bool culled = IsEntityCulled.GetValue(entity);
-        if (culled) { PredicateHits++; }
-        return culled;
-    }
-
-    public static bool IsCulledForCharacterDraw(Entity entity)
-    {
-        CharacterDrawCalls++;
-        bool culled = IsEntityCulled.GetValue(entity);
-        if (culled) { CharacterDrawHits++; }
-        return culled;
-    }
-
-    public static void RecordFrame()
-    {
-        bool enabled = DebugLoggingEnabled;
-        if (enabled != profilingActive)
-        {
-            profilingActive = enabled;
-            ResetCullingStats();
-        }
-
-        if (enabled) { windowFrameCount++; }
-    }
-
-    public static void PublishStagePerformanceCounters(int ticksSinceCull)
-    {
-        if (ticksSinceCull <= 0) { return; }
-
-        GameMain.PerformanceCounter.AddElapsedTicks("Draw:ShadowCulling:Collect", lastStageTicks[StageCollect] / ticksSinceCull);
-        GameMain.PerformanceCounter.AddElapsedTicks("Draw:ShadowCulling:Filter", lastStageTicks[StageFilter] / ticksSinceCull);
-        GameMain.PerformanceCounter.AddElapsedTicks("Draw:ShadowCulling:Predict", lastStageTicks[StagePredict] / ticksSinceCull);
-        GameMain.PerformanceCounter.AddElapsedTicks(
-            "Draw:ShadowCulling:Entities",
-            (lastStageTicks[StageEntitiesHull] + lastStageTicks[StageEntitiesMapEntity] + lastStageTicks[StageEntitiesCharacter]) / ticksSinceCull);
-    }
-
-    private static void RecordStage(int stage, long startTimestamp, long allocatedStart)
-    {
-        long elapsed = Stopwatch.GetTimestamp() - startTimestamp;
-        lastStageTicks[stage] = elapsed;
-        stageTicks[stage] += elapsed;
-        if (elapsed > stageMaxTicks[stage]) { stageMaxTicks[stage] = elapsed; }
-        stageAllocatedBytes[stage] += GC.GetAllocatedBytesForCurrentThread() - allocatedStart;
-    }
-
-    private static double StageMeanMs(int stage)
-    {
-        return stageTicks[stage] * (1000.0 / Stopwatch.Frequency) / Math.Max(1, windowCullCount);
-    }
-
-    public static void LogCullingStats()
-    {
-        int culls = Math.Max(1, windowCullCount);
-        int frames = Math.Max(1, windowFrameCount);
-        double ticksToMs = 1000.0 / Stopwatch.Frequency;
-        float averageCullingTime = GameMain.PerformanceCounter?.GetAverageElapsedMillisecs("Draw:ShadowCulling") ?? 0.0f;
-        double redundantShare = statFilterPairs > 0 ? statFilterRedundantPairs * 100.0 / statFilterPairs : 0.0;
-
-        double allocatedBytes = 0.0;
-        for (int stage = 0; stage < StageCount; stage++) { allocatedBytes += stageAllocatedBytes[stage]; }
-        allocatedBytes += workerAllocatedBytes;
-
-        double entityMeanMs = StageMeanMs(StageEntitiesHull) + StageMeanMs(StageEntitiesMapEntity) + StageMeanMs(StageEntitiesCharacter);
-        long entityMaxTicks = Math.Max(stageMaxTicks[StageEntitiesHull], Math.Max(stageMaxTicks[StageEntitiesMapEntity], stageMaxTicks[StageEntitiesCharacter]));
-
-        DebugConsole.NewMessage(
-            $"Culls {windowCullCount} | Mean {averageCullingTime:F2}ms, total {windowTotalTicks * ticksToMs / culls:F2}/{windowTotalMaxTicks * ticksToMs:F2}ms | " +
-            $"Collect {StageMeanMs(StageCollect):F2}/{stageMaxTicks[StageCollect] * ticksToMs:F2}ms | " +
-            $"Filter {StageMeanMs(StageFilter):F2}/{stageMaxTicks[StageFilter] * ticksToMs:F2}ms | " +
-            $"Predict {StageMeanMs(StagePredict):F2}/{stageMaxTicks[StagePredict] * ticksToMs:F2}ms | " +
-            $"Entities {entityMeanMs:F2}/{entityMaxTicks * ticksToMs:F2}ms");
-
-        DebugConsole.NewMessage(
-            $"Counts: hulls {statHullsScanned}->{statShadowsCollected / (double)culls:F1} shadows (viewRejected {statHullsRejectedByView}, doorsSkipped {statDoorsSkipped}) | " +
-            $"filter pairs {statFilterPairs} (redundant {statFilterRedundantPairs}, {redundantShare:F1}%), clips {statFilterClips}, breaks {statFilterEarlyBreaks}, survivors {statFilterSurvivors / (double)culls:F1} | " +
-            $"predict S/E {statPredictStart}/{statPredictEnd}, checks {statPredictChecks}, blocked {statPredictBlocked}, applied {statPredictApplied}, skipInterval {statPredictSkipInterval}, skipVelocity {statPredictSkipVelocity}");
-
-        DebugConsole.NewMessage(
-            $"Entities: hulls {statHullCandidates} (culled {statHullCulled}), entities {statEntityCandidates}, characters {statCharacterCandidates}, nonHullCulled {statNonHullCulled} | " +
-            $"pairs {statEntityPairs} (quadrantRejected {statEntityQuadrantRejects}), clips {statEntityClips}, breaks {statEntityEarlyBreaks} | " +
-            $"GC {allocatedBytes / culls / 1024.0:F2}KB/cull, gen0 {GC.CollectionCount(0) - windowGen0Baseline} | " +
-            $"predicate {PredicateCalls / (double)frames:F1}/frame (hits {PredicateHits / (double)frames:F1}), charDraw {CharacterDrawCalls / (double)frames:F1}/frame (hits {CharacterDrawHits / (double)frames:F1}) | " +
-            $"ClipPool {segmentListPool.Statistics}");
-
-        ResetCullingStats();
-    }
-
-    public static void ResetCullingStats()
-    {
-        Array.Clear(stageTicks);
-        Array.Clear(stageMaxTicks);
-        Array.Clear(lastStageTicks);
-        Array.Clear(stageAllocatedBytes);
-        workerAllocatedBytes = 0;
-        windowCullCount = 0;
-        windowFrameCount = 0;
-        windowTotalTicks = 0;
-        windowTotalMaxTicks = 0;
-        windowGen0Baseline = GC.CollectionCount(0);
-        statHullsScanned = 0;
-        statHullsRejectedByView = 0;
-        statDoorsSkipped = 0;
-        statShadowsCollected = 0;
-        statFilterPairs = 0;
-        statFilterRedundantPairs = 0;
-        statFilterClips = 0;
-        statFilterEarlyBreaks = 0;
-        statFilterSurvivors = 0;
-        statPredictStart = 0;
-        statPredictEnd = 0;
-        statPredictChecks = 0;
-        statPredictBlocked = 0;
-        statPredictApplied = 0;
-        statPredictSkipInterval = 0;
-        statPredictSkipVelocity = 0;
-        statHullCandidates = 0;
-        statEntityCandidates = 0;
-        statCharacterCandidates = 0;
-        statHullCulled = 0;
-        statNonHullCulled = 0;
-        statEntityPairs = 0;
-        statEntityQuadrantRejects = 0;
-        statEntityClips = 0;
-        statEntityEarlyBreaks = 0;
-        PredicateCalls = 0;
-        PredicateHits = 0;
-        CharacterDrawCalls = 0;
-        CharacterDrawHits = 0;
     }
 
     /// <summary>Gets the interpolated position of the view relative to the submarine if applicable.</summary>
@@ -441,16 +225,12 @@ public partial class Plugin
     private static void CollectVisibleShadows(in Vector2 viewTargetPosition, Camera camera, out int validShadowNumber)
     {
         validShadowNumber = 0;
-        long hullsScanned = 0;
-        long rejectedByView = 0;
-        long doorsSkipped = 0;
         Rectangle cameraViewBounds = camera.WorldView;
 
         foreach (ConvexHullList hullList in ConvexHull.HullLists)
         {
             foreach (ConvexHull convexHull in hullList.List)
             {
-                hullsScanned++;
                 if (convexHull.IsInvalid || !convexHull.Enabled || convexHull.ShadowVertexCount < 6) { continue; }
 
                 Rectangle convexHullAABB = convexHull.BoundingBox;
@@ -471,7 +251,6 @@ public partial class Plugin
                     || convexHullAABB.Y < cameraViewBounds.Y - cameraViewBounds.Height
                     || convexHullAABB.Y - convexHullAABB.Height > cameraViewBounds.Y)
                 {
-                    rejectedByView++;
                     continue;
                 }
 
@@ -479,7 +258,6 @@ public partial class Plugin
                     && item.GetComponent<Door>() is Door door
                     && (door.OpenState - door.lastOpenState) != 0.0f)
                 {
-                    doorsSkipped++;
                     continue;
                 }
 
@@ -527,10 +305,6 @@ public partial class Plugin
             }
         }
 
-        statHullsScanned += hullsScanned;
-        statHullsRejectedByView += rejectedByView;
-        statDoorsSkipped += doorsSkipped;
-
         CollectionsMarshal.SetCount(sortedShadowIndices, validShadowNumber);
         integerRangeBuffer.AsSpan()
             .Slice(0, validShadowNumber)
@@ -560,12 +334,6 @@ public partial class Plugin
             shadowIndexLinkedList.AddLast(index);
         }
 
-        long pairs = 0;
-        long redundantPairs = 0;
-        long clips = 0;
-        long earlyBreaks = 0;
-        int survivorsInList = 0;
-
         Span<Segment> clipBuffer = stackalloc Segment[3];
         PooledLinkedListNode currentShadowNode = shadowIndexLinkedList.Last;
 
@@ -576,27 +344,24 @@ public partial class Plugin
             ref readonly Shadow currentShadow = ref validShadowBuffer[currentShadowIndex];
             ref readonly Segment entireOccluder = ref currentShadow.Occluder;
             Quadrant quadrants = currentShadow.OccluderQuadrants;
-            long pairsBeforeCurrent = pairs;
 
             shadowClippingOccluders.AddLast(entireOccluder);
             shadowIndexLinkedList.Detach(currentShadowNode);
 
             foreach (int otherShadowIndex in shadowIndexLinkedList)
             {
-                pairs++;
                 if (!quadrants.HasAnyFlag(shadowQuadrants[otherShadowIndex])) { continue; }
 
                 ref readonly Shadow otherShadow = ref validShadowBuffer[otherShadowIndex];
 
                 PooledLinkedListNode clipNode = shadowClippingOccluders.First;
-                if (clipNode.IsNull) { earlyBreaks++; break; }
+                if (clipNode.IsNull) { break; }
 
                 do
                 {
                     PooledLinkedListNode nextClipNode = shadowClippingOccluders.Next(clipNode);
                     ref readonly Segment occluder = ref shadowClippingOccluders.ValueRef(clipNode);
                     int clipCount = occluder.ClipFrom(otherShadow, clipBuffer);
-                    clips++;
                     if (clipCount != 1 || occluder != clipBuffer[0])
                     {
                         for (int clipIndex = 0; clipIndex < clipCount; clipIndex++)
@@ -609,10 +374,6 @@ public partial class Plugin
                 } while (clipNode.IsValid);
             }
 
-            long evaluatedPairs = pairs - pairsBeforeCurrent;
-            long nearerUnprocessed = shadowIndexLinkedList.Count - survivorsInList;
-            redundantPairs += Math.Max(0L, evaluatedPairs - nearerUnprocessed);
-
             if (shadowClippingOccluders.Count > 0)
             {
                 if (previousShadowNode.IsValid)
@@ -623,7 +384,6 @@ public partial class Plugin
                 {
                     shadowIndexLinkedList.AttachFirst(currentShadowNode);
                 }
-                survivorsInList++;
             }
             else
             {
@@ -639,27 +399,18 @@ public partial class Plugin
         {
             sortedShadowIndices.Add(shadowIndex);
         }
-
-        statFilterPairs += pairs;
-        statFilterRedundantPairs += redundantPairs;
-        statFilterClips += clips;
-        statFilterEarlyBreaks += earlyBreaks;
     }
 
     private static void ApplyShadowPrediction(in Vector2 viewTargetPosition, in Vector2 viewDirection)
     {
-        if (CullingInterval <= Timing.Step) { statPredictSkipInterval++; return; }
-        if (viewDirection.LengthSquared() <= 0.01f) { statPredictSkipVelocity++; return; }
+        if (CullingInterval <= Timing.Step) { return; }
+        if (viewDirection.LengthSquared() <= 0.01f) { return; }
 
         Vector2 predictedPosition = viewTargetPosition + viewDirection;
 
         predictableOccluderStart.Clear();
         predictableOccluderEnd.Clear();
         Span<int> shadowIndices = CollectionsMarshal.AsSpan(sortedShadowIndices);
-
-        long checks = 0;
-        long blocked = 0;
-        long applied = 0;
 
         foreach (int currentShadowIndex in shadowIndices)
         {
@@ -681,9 +432,6 @@ public partial class Plugin
             occluderNeighborReachSquared[currentShadowIndex] = reach * reach;
         }
 
-        statPredictStart += predictableOccluderStart.Count;
-        statPredictEnd += predictableOccluderEnd.Count;
-
         foreach (int currentShadowIndex in shadowIndices)
         {
             ref Shadow currentShadow = ref validShadowBuffer[currentShadowIndex];
@@ -693,7 +441,6 @@ public partial class Plugin
             {
                 foreach (int otherShadowIndex in shadowIndices)
                 {
-                    checks++;
                     if (currentShadowIndex == otherShadowIndex) { continue; }
 
                     ref readonly Shadow otherShadow = ref validShadowBuffer[otherShadowIndex];
@@ -712,7 +459,6 @@ public partial class Plugin
                         || (isOtherStartCloseEnough && !predictableOccluderStart.Contains(otherShadowIndex))
                         || (isOtherEndCloseEnough && !predictableOccluderEnd.Contains(otherShadowIndex)))
                     {
-                        blocked++;
                         goto SKIP_PREDICATION;
                     }
                 }
@@ -723,7 +469,6 @@ public partial class Plugin
 
                 currentOccluder.Start += Vector2.Normalize(currentOccluder.StartToEnd) * predictionOffset;
                 currentShadow.Recalculate(viewTargetPosition, currentOccluder.Start, currentOccluder.End);
-                applied++;
             SKIP_PREDICATION:;
             }
 
@@ -731,7 +476,6 @@ public partial class Plugin
             {
                 foreach (int otherShadowIndex in shadowIndices)
                 {
-                    checks++;
                     if (currentShadowIndex == otherShadowIndex) { continue; }
 
                     ref readonly Shadow otherShadow = ref validShadowBuffer[otherShadowIndex];
@@ -750,7 +494,6 @@ public partial class Plugin
                         || (isOtherStartCloseEnough && !predictableOccluderStart.Contains(otherShadowIndex))
                         || (isOtherEndCloseEnough && !predictableOccluderEnd.Contains(otherShadowIndex)))
                     {
-                        blocked++;
                         goto SKIP_PREDICATION;
                     }
                 }
@@ -761,22 +504,13 @@ public partial class Plugin
 
                 currentOccluder.End += Vector2.Normalize(-currentOccluder.StartToEnd) * predictionOffset;
                 currentShadow.Recalculate(viewTargetPosition, currentOccluder.Start, currentOccluder.End);
-                applied++;
             SKIP_PREDICATION:;
             }
         }
-
-        statPredictChecks += checks;
-        statPredictBlocked += blocked;
-        statPredictApplied += applied;
     }
 
     private static void CullEntities(Camera camera)
     {
-        bool profiling = DebugLoggingEnabled;
-        long stageStart = profiling ? Stopwatch.GetTimestamp() : 0;
-        long allocStart = profiling ? GC.GetAllocatedBytesForCurrentThread() : 0;
-
         totalHullCulled = 0;
         totalNonHullCulled = 0;
 
@@ -793,8 +527,6 @@ public partial class Plugin
             }
         }
 
-        statHullCandidates += hullsForCulling.Count;
-
         if (hullsForCulling.Count > ParallelTolerance)
         {
             Partitioner.Create(0, hullsForCulling.Count, PartitionRangeSize)
@@ -807,22 +539,11 @@ public partial class Plugin
             Cull(hullsForCulling, 0, hullsForCulling.Count, ref totalHullCulled);
         }
 
-        statHullCulled += totalHullCulled;
-
-        if (profiling)
-        {
-            RecordStage(StageEntitiesHull, stageStart, allocStart);
-            stageStart = Stopwatch.GetTimestamp();
-            allocStart = GC.GetAllocatedBytesForCurrentThread();
-        }
-
         entitiesForCulling.Clear();
         if (Submarine.visibleEntities is { } visibleEntities)
         {
             entitiesForCulling.AddRange(visibleEntities);
         }
-
-        statEntityCandidates += entitiesForCulling.Count;
 
         if (entitiesForCulling.Count > ParallelTolerance)
         {
@@ -836,13 +557,6 @@ public partial class Plugin
             Cull(entitiesForCulling, 0, entitiesForCulling.Count, ref totalNonHullCulled);
         }
 
-        if (profiling)
-        {
-            RecordStage(StageEntitiesMapEntity, stageStart, allocStart);
-            stageStart = Stopwatch.GetTimestamp();
-            allocStart = GC.GetAllocatedBytesForCurrentThread();
-        }
-
         charactersForCulling.Clear();
         foreach (Character character in Character.CharacterList)
         {
@@ -852,16 +566,7 @@ public partial class Plugin
             }
         }
 
-        statCharacterCandidates += charactersForCulling.Count;
-
         Cull(charactersForCulling, 0, charactersForCulling.Count, ref totalNonHullCulled);
-
-        statNonHullCulled += totalNonHullCulled;
-
-        if (profiling)
-        {
-            RecordStage(StageEntitiesCharacter, stageStart, allocStart);
-        }
     }
 
     private static int totalHullCulled;
@@ -878,11 +583,6 @@ public partial class Plugin
         using var clippingEdgesLease = segmentListPool.RentLease(out PooledLinkedList<Segment> clippingEdges);
         Vector2 viewPosition = ViewPosHijacked;
         int entitiesCulled = 0;
-        long pairs = 0;
-        long quadrantRejects = 0;
-        long clips = 0;
-        long earlyBreaks = 0;
-        long allocatedStart = GC.GetAllocatedBytesForCurrentThread();
 
         for (int index = fromInclusive; index < toExclusive; index++)
         {
@@ -1039,8 +739,7 @@ public partial class Plugin
 
                 foreach (int shadowIndex in shadowIndices)
                 {
-                    pairs++;
-                    if (!entityQuadrant.HasAnyFlag(shadowQuadrants[shadowIndex])) { quadrantRejects++; continue; }
+                    if (!entityQuadrant.HasAnyFlag(shadowQuadrants[shadowIndex])) { continue; }
 
                     ref readonly Shadow shadow = ref validShadowBuffer[shadowIndex];
                     PooledLinkedListNode clipNode = clippingEdges.First;
@@ -1051,7 +750,6 @@ public partial class Plugin
                         PooledLinkedListNode nextClipNode = clippingEdges.Next(clipNode);
                         ref readonly Segment edge = ref clippingEdges.ValueRef(clipNode);
                         int clipCount = edge.ClipFrom(shadow, edgeClipBuffer);
-                        clips++;
                         if (clipCount != 1 || edge != edgeClipBuffer[0])
                         {
                             for (int clipIndex = 0; clipIndex < clipCount; clipIndex++)
@@ -1063,7 +761,7 @@ public partial class Plugin
                         clipNode = nextClipNode;
                     } while (clipNode.IsValid);
 
-                    if (clippingEdges.Count == 0) { earlyBreaks++; break; }
+                    if (clippingEdges.Count == 0) { break; }
                 }
 
                 bool refuseCulling = clippingEdges.Count > 0;
@@ -1082,15 +780,6 @@ public partial class Plugin
         SKIP:;
         }
 
-        Interlocked.Add(ref statEntityPairs, pairs);
-        Interlocked.Add(ref statEntityQuadrantRejects, quadrantRejects);
-        Interlocked.Add(ref statEntityClips, clips);
-        Interlocked.Add(ref statEntityEarlyBreaks, earlyBreaks);
         Interlocked.Add(ref totalCulled, entitiesCulled);
-
-        if (Environment.CurrentManagedThreadId != cullingThreadId)
-        {
-            Interlocked.Add(ref workerAllocatedBytes, GC.GetAllocatedBytesForCurrentThread() - allocatedStart);
-        }
     }
 }
