@@ -22,6 +22,8 @@ public partial class Plugin : IBarotraumaPlugin
 
     public partial void InitializeProjectSpecific();
 
+    public partial void DisposeProjectSpecific();
+
     [MethodImpl(MethodImplOptions.NoOptimization)]
     public void OnContentLoaded()
     {
@@ -31,6 +33,6 @@ public partial class Plugin : IBarotraumaPlugin
     [MethodImpl(MethodImplOptions.NoOptimization)]
     public void Dispose()
     {
-
+        DisposeProjectSpecific();
     }
 }

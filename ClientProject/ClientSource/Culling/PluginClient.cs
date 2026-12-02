@@ -14,14 +14,12 @@ public partial class Plugin
     private const float PredictionNeighborDistance = 10.0f;
     private const float PredictionNeighborDistanceSquared = PredictionNeighborDistance * PredictionNeighborDistance;
 
-    // Widens the circle prefilter below so it can never skip a pair the exact test would accept.
     private const float PredictionNeighborSlack = 1.0f;
 
     private static int PartitionRangeSize => 50;
     private static int ParallelTolerance => (int)(PartitionRangeSize * 1.5);
     public static int ParallelismLevel => Math.Min(Environment.ProcessorCount, 4);
 
-    // Performance tracking
     private static Stopwatch cullingPerformanceTimer = new();
     public static bool IsCullPerformable;
     public static double LastCullingUpdateTime;
@@ -29,31 +27,23 @@ public partial class Plugin
     public static long CullTickAccumulator;
     private static double lastPerformanceLogTime;
 
-    // Shadow data buffers
     private static Shadow[] validShadowBuffer = new Shadow[512];
     private static int[] integerRangeBuffer = Enumerable.Range(0, validShadowBuffer.Length).ToArray();
-    // Per shadow: the squared distance from its occluder's center beyond which a point cannot be near it, filled
-    // by ApplyShadowPrediction alongside the buffer above.
     private static float[] occluderNeighborReachSquared = new float[validShadowBuffer.Length];
-    // Per shadow: its quadrant coverage, in its own array so the filtering loops never touch the ~100-byte Shadow.
     private static Quadrant[] shadowQuadrants = new Quadrant[validShadowBuffer.Length];
     private static PooledLinkedList<int> shadowIndexLinkedList = new();
-    // The four 90° sectors of the view, in probe order. An array: both hot loops walk all four.
     private static QuadrantRayRange[] quadrants = [];
     private static List<int> sortedShadowIndices = new(1024);
     private static PooledLinkedList<Segment> shadowClippingOccluders = new();
     private static HashSet<int> predictableOccluderStart = new(1024);
     private static HashSet<int> predictableOccluderEnd = new(1024);
 
-    // Entity lists for culling
     private static List<Hull> hullsForCulling = new(1024);
     private static List<MapEntity> entitiesForCulling = new(8192);
     private static List<Character> charactersForCulling = new(256);
 
-    // Culling state
     private static bool isCullingStateDirty = false;
 
-    // Entity culling state tracking
     private static AttachedProperty<RectangleF> entityVisibleExtents = AttachedProperty<RectangleF>.Create();
     private static AttachedProperty<Hull?> entityHull = AttachedProperty<Hull?>.Create();
     private static AttachedProperty<bool> isEntityCulled = AttachedProperty<bool>.Create(false);
@@ -61,13 +51,9 @@ public partial class Plugin
 
     public static Vector2 ViewPosHijacked;
 
-    // Each worker thread keeps a small cache of clipping lists, and every list is emptied before it is stored again,
-    // so its nodes stay pooled.
     private static ObjectPool<PooledLinkedList<Segment>> segmentListPool = new(
         static () => new PooledLinkedList<Segment>(),
         onReturn: static list => list.Clear());
-
-    // Public properties for external access
     public static Shadow[] ValidShadowBuffer => validShadowBuffer;
     public static List<int> SortedShadowIndices => sortedShadowIndices;
     public static List<Hull> HullsForCulling => hullsForCulling;
@@ -117,22 +103,38 @@ public partial class Plugin
         ];
     }
 
-    /// <summary>Clears all culling data if the state is dirty.</summary>
+    public partial void DisposeProjectSpecific()
+    {
+        ClearCullingState();
+    }
+
     public static void TryClearAll()
     {
         if (isCullingStateDirty)
         {
-            Array.Clear(validShadowBuffer);
-            hullsForCulling.Clear();
-            entitiesForCulling.Clear();
-            charactersForCulling.Clear();
-            entityVisibleExtents.Clear();
-            entityHull.Clear();
-            isEntityCulled.Clear();
-            previousViewInterpolatedPosition = null;
+            ClearCullingState();
             DebugConsole.NewMessage("Culling data cleared!");
-            isCullingStateDirty = false;
         }
+    }
+
+    private static void ClearCullingState()
+    {
+        Array.Clear(validShadowBuffer);
+        Array.Clear(shadowQuadrants);
+        Array.Clear(occluderNeighborReachSquared);
+        sortedShadowIndices.Clear();
+        shadowIndexLinkedList.Clear();
+        shadowClippingOccluders.Clear();
+        predictableOccluderStart.Clear();
+        predictableOccluderEnd.Clear();
+        hullsForCulling.Clear();
+        entitiesForCulling.Clear();
+        charactersForCulling.Clear();
+        entityVisibleExtents.Clear();
+        entityHull.Clear();
+        isEntityCulled.Clear();
+        previousViewInterpolatedPosition = null;
+        isCullingStateDirty = false;
     }
 
     public static void CacheStructureVisibleExtents(Structure structure, Vector2 max, Vector2 min)
@@ -220,7 +222,6 @@ public partial class Plugin
         }
     }
 
-    /// <summary>Collects all visible shadows from convex hulls within the camera view.</summary>
     private static void CollectVisibleShadows(in Vector2 viewTargetPosition, Camera camera, out int validShadowNumber)
     {
         validShadowNumber = 0;
@@ -230,16 +231,11 @@ public partial class Plugin
         {
             foreach (ConvexHull convexHull in hullList.List)
             {
-                // Checks if a convex hull is valid for shadow casting.
                 if (convexHull.IsInvalid || !convexHull.Enabled || convexHull.ShadowVertexCount < 6) { continue; }
 
                 Rectangle convexHullAABB = convexHull.BoundingBox;
-                // In world coordinates, the origin of ConvexHull.BoundingBox is assumed to be left-bottom corner
-                // (perhaps due to historical reasons). We need to convert its origin to the top-left corner
-                // to maintain consistency with other world rectangles.
                 convexHullAABB.Y += convexHullAABB.Height;
 
-                // Gets the offset to convert from local to world coordinates.
                 Vector2 offsetToWorld = Vector2.Zero;
                 if (convexHull.ParentEntity?.Submarine is Submarine parentSubmarine)
                 {
@@ -247,7 +243,6 @@ public partial class Plugin
                     offsetToWorld.Y = parentSubmarine.DrawPosition.Y;
                 }
 
-                // Checks if the convex hull overlaps with the camera view.
                 convexHullAABB.X += (int)offsetToWorld.X;
                 convexHullAABB.Y += (int)offsetToWorld.Y;
 
@@ -259,7 +254,6 @@ public partial class Plugin
                     continue;
                 }
 
-                // Skip doors whose open state has changed.
                 if (convexHull.ParentEntity is Item item
                     && item.GetComponent<Door>() is Door door
                     && (door.OpenState - door.lastOpenState) != 0.0f)
@@ -295,7 +289,6 @@ public partial class Plugin
 
                 shadow.DistanceToView = (viewTargetPosition - occluder.Center).LengthSquared();
 
-                // Which quadrants does the shadow occluder cover.
                 Quadrant occluderQuadrant = Quadrant.None;
                 for (int quadrantIndex = 0; quadrantIndex < quadrants.Length; quadrantIndex++)
                 {
@@ -331,11 +324,8 @@ public partial class Plugin
         }
     }
 
-    /// <summary>Filters out shadows that are occluded by other shadows.</summary>
     private static void FilterOutOccludedShadows()
     {
-        // Use nearer convex hulls to prioritize determining whether farther ones are in shadow,
-        // this can significantly improve the hit rate of prediction.
         sortedShadowIndices.Sort((s1, s2) => validShadowBuffer[s1].DistanceToView.CompareTo(validShadowBuffer[s2].DistanceToView));
 
         shadowIndexLinkedList.Clear();
@@ -356,11 +346,8 @@ public partial class Plugin
             Quadrant quadrants = currentShadow.OccluderQuadrants;
 
             shadowClippingOccluders.AddLast(entireOccluder);
-            // Takes the node out of the ring for the duration of the test below, but keeps its slot alive so that
-            // it can be put back right where it was when the shadow turns out not to be fully occluded.
             shadowIndexLinkedList.Detach(currentShadowNode);
 
-            // Check if this shadow is occluded by remaining shadows
             foreach (int otherShadowIndex in shadowIndexLinkedList)
             {
                 if (!quadrants.HasAnyFlag(shadowQuadrants[otherShadowIndex])) { continue; }
@@ -374,9 +361,6 @@ public partial class Plugin
                 {
                     PooledLinkedListNode nextClipNode = shadowClippingOccluders.Next(clipNode);
                     ref readonly Segment occluder = ref shadowClippingOccluders.ValueRef(clipNode);
-                    // Clips the occluder against every shadows, replacing it with the resulting clipped segments.
-                    // The reference above must not outlive this block: the insertion below can grow the backing
-                    // array of the list and invalidate it.
                     int clipCount = occluder.ClipFrom(otherShadow, clipBuffer);
                     if (clipCount != 1 || occluder != clipBuffer[0])
                     {
@@ -390,10 +374,8 @@ public partial class Plugin
                 } while (clipNode.IsValid);
             }
 
-            // Re-add if not fully occluded
             if (shadowClippingOccluders.Count > 0)
             {
-                // Reinserts the shadow node back into the linked list at the appropriate position.
                 if (previousShadowNode.IsValid)
                 {
                     shadowIndexLinkedList.AttachAfter(previousShadowNode, currentShadowNode);
@@ -413,28 +395,23 @@ public partial class Plugin
         }
 
         sortedShadowIndices.Clear();
-        // Not AddRange: PooledLinkedList does not implement ICollection<T>, so List<T>.AddRange would fall back to
-        // the IEnumerable<T> path and box the struct enumerator on every frame. The foreach below stays value-typed.
         foreach (int shadowIndex in shadowIndexLinkedList)
         {
             sortedShadowIndices.Add(shadowIndex);
         }
     }
 
-    /// <summary>Applies shadow prediction based on view movement to avoid pop-in effects.</summary>
     private static void ApplyShadowPrediction(in Vector2 viewTargetPosition, in Vector2 viewDirection)
     {
-        // With the pass running every update the margin would be a single frame wide, and shrinking the occluders
-        // also makes it cull less; the geometry of the frame itself is the better trade.
         if (CullingInterval <= Timing.Step) { return; }
         if (viewDirection.LengthSquared() <= 0.01f) { return; }
 
         Vector2 predictedPosition = viewTargetPosition + viewDirection;
 
-        // Identifies which occluders are likely to move based on view direction.
         predictableOccluderStart.Clear();
         predictableOccluderEnd.Clear();
         Span<int> shadowIndices = CollectionsMarshal.AsSpan(sortedShadowIndices);
+
         foreach (int currentShadowIndex in shadowIndices)
         {
             ref Segment currentOccluder = ref validShadowBuffer[currentShadowIndex].Occluder;
@@ -451,8 +428,6 @@ public partial class Plugin
                 predictableOccluderEnd.Add(currentShadowIndex);
             }
 
-            // Half the occluder's length bounds the distance from its center to any of its points, and is measured
-            // before the shortening below so it covers the modified occluders too.
             float reach = PredictionNeighborDistance + PredictionNeighborSlack + currentOccluder.Length * 0.5f;
             occluderNeighborReachSquared[currentShadowIndex] = reach * reach;
         }
@@ -462,7 +437,6 @@ public partial class Plugin
             ref Shadow currentShadow = ref validShadowBuffer[currentShadowIndex];
             ref Segment currentOccluder = ref currentShadow.Occluder;
 
-            // Applies prediction to the start point of an occluder.
             if (predictableOccluderStart.Contains(currentShadowIndex))
             {
                 foreach (int otherShadowIndex in shadowIndices)
@@ -472,7 +446,6 @@ public partial class Plugin
                     ref readonly Shadow otherShadow = ref validShadowBuffer[otherShadowIndex];
                     ref readonly Segment otherOccluder = ref otherShadow.Occluder;
 
-                    // Checks if start point prediction is valid for this occluder.
                     if (Vector2.DistanceSquared(otherOccluder.Center, currentOccluder.Start) > occluderNeighborReachSquared[otherShadowIndex]
                         || otherOccluder.ToPointDistanceSquared(currentOccluder.Start) >= PredictionNeighborDistanceSquared)
                     {
@@ -499,7 +472,6 @@ public partial class Plugin
             SKIP_PREDICATION:;
             }
 
-            // Applies prediction to the end point of an occluder.
             if (predictableOccluderEnd.Contains(currentShadowIndex))
             {
                 foreach (int otherShadowIndex in shadowIndices)
@@ -509,7 +481,6 @@ public partial class Plugin
                     ref readonly Shadow otherShadow = ref validShadowBuffer[otherShadowIndex];
                     ref readonly Segment otherOccluder = ref otherShadow.Occluder;
 
-                    // Checks if end point prediction is valid for this occluder.
                     if (Vector2.DistanceSquared(otherOccluder.Center, currentOccluder.End) > occluderNeighborReachSquared[otherShadowIndex]
                         || otherOccluder.ToPointDistanceSquared(currentOccluder.End) >= PredictionNeighborDistanceSquared)
                     {
@@ -538,7 +509,6 @@ public partial class Plugin
         }
     }
 
-    /// <summary>Performs culling on all entities and returns the count of culled entities.</summary>
     private static void CullEntities(Camera camera)
     {
         totalHullCulled = 0;
@@ -570,7 +540,10 @@ public partial class Plugin
         }
 
         entitiesForCulling.Clear();
-        entitiesForCulling.AddRange(Submarine.visibleEntities);
+        if (Submarine.visibleEntities is { } visibleEntities)
+        {
+            entitiesForCulling.AddRange(visibleEntities);
+        }
 
         if (entitiesForCulling.Count > ParallelTolerance)
         {
@@ -584,7 +557,6 @@ public partial class Plugin
             Cull(entitiesForCulling, 0, entitiesForCulling.Count, ref totalNonHullCulled);
         }
 
-        // Not AddRange: the LINQ Where() would allocate an iterator on every cull.
         charactersForCulling.Clear();
         foreach (Character character in Character.CharacterList)
         {
@@ -603,14 +575,13 @@ public partial class Plugin
     private static Action<Tuple<int, int>> CullHulls = static range => Cull(hullsForCulling, range.Item1, range.Item2, ref totalHullCulled);
     private static Action<Tuple<int, int>> CullOtherEntities = static range => Cull(entitiesForCulling, range.Item1, range.Item2, ref totalNonHullCulled);
 
-    /// <summary>Culls a batch of entities.</summary>
     private static void Cull<T>(List<T> entities, int fromInclusive, int toExclusive, ref int totalCulled) where T : Entity
     {
         Span<Segment> entityEdges = stackalloc Segment[8];
         Span<Segment> edgeClipBuffer = stackalloc Segment[3];
         Span<int> shadowIndices = CollectionsMarshal.AsSpan(sortedShadowIndices);
-        // The lease returns the list to the pool when this method exits, including on early returns and exceptions.
         using var clippingEdgesLease = segmentListPool.RentLease(out PooledLinkedList<Segment> clippingEdges);
+        Vector2 viewPosition = ViewPosHijacked;
         int entitiesCulled = 0;
 
         for (int index = fromInclusive; index < toExclusive; index++)
@@ -619,7 +590,6 @@ public partial class Plugin
 
             RectangleF entityAABB;
 
-            // Gets the AABB for the entity based on its type.
             if (typeof(T) == typeof(Hull) && entity is Hull hull)
             {
                 if (hull.BallastFlora is not null) { continue; }
@@ -644,7 +614,6 @@ public partial class Plugin
                     entityAABB.Y += entityAABB.Height;
                     entityAABB.Offset(item.DrawPosition);
 
-                    // Check if item is inside a culled hull
                     if (item.CurrentHull is Hull itemHull && isEntityCulled.GetValue(itemHull))
                     {
                         RectangleF hullAABB = itemHull.WorldRect;
@@ -691,36 +660,43 @@ public partial class Plugin
                 continue;
             }
 
-            // Calculates the edge segments for the entity's AABB.
-            Vector2 leftTop = new(entityAABB.X, entityAABB.Y);
-            Vector2 rightTop = new(entityAABB.X + entityAABB.Width, entityAABB.Y);
-            Vector2 leftBottom = new(entityAABB.X, entityAABB.Y - entityAABB.Height);
-            Vector2 rightBottom = new(rightTop.X, leftBottom.Y);
+            float xMin = entityAABB.X;
+            float xMax = entityAABB.X + entityAABB.Width;
+            if (xMin > xMax) { (xMin, xMax) = (xMax, xMin); }
+
+            float yMin = entityAABB.Y - entityAABB.Height;
+            float yMax = entityAABB.Y;
+            if (yMin > yMax) { (yMin, yMax) = (yMax, yMin); }
+
+            Vector2 leftTop = new(xMin, yMax);
+            Vector2 rightTop = new(xMax, yMax);
+            Vector2 leftBottom = new(xMin, yMin);
+            Vector2 rightBottom = new(xMax, yMin);
 
             entityEdges[4] = new Segment(leftTop, rightTop);
             entityEdges[5] = new Segment(rightTop, rightBottom);
             entityEdges[6] = new Segment(rightBottom, leftBottom);
             entityEdges[7] = new Segment(leftBottom, leftTop);
 
-            // Which quadrants does the entity covers.
+            bool left = xMin - viewPosition.X <= 0.0f;
+            bool right = xMax - viewPosition.X >= 0.0f;
+            bool bottom = yMin - viewPosition.Y <= 0.0f;
+            bool top = yMax - viewPosition.Y >= 0.0f;
+
+            if (left && right && bottom && top) { goto SKIP; }
+
             Quadrant entityQuadrant = Quadrant.None;
-            int numCoveredQuadrants = 0;
-            for (int quadrantIndex = 0; quadrantIndex < quadrants.Length; quadrantIndex++)
+            if (right)
             {
-                ref readonly QuadrantRayRange quadrant = ref quadrants[quadrantIndex];
-                for (int edgeIndex = 4; edgeIndex < 8; edgeIndex++)
-                {
-                    ref readonly Segment edge = ref entityEdges[edgeIndex];
-                    if (edge.IntersectWith(quadrant.Range))
-                    {
-                        if (++numCoveredQuadrants > 2) { goto SKIP; }
-                        entityQuadrant |= quadrant.Quadrant;
-                        break;
-                    }
-                }
+                if (top) { entityQuadrant |= Quadrant.RightTop; }
+                if (bottom) { entityQuadrant |= Quadrant.RightBottom; }
+            }
+            if (left)
+            {
+                if (top) { entityQuadrant |= Quadrant.LeftTop; }
+                if (bottom) { entityQuadrant |= Quadrant.LeftBottom; }
             }
 
-            // Selects the relevant edges based on the quadrant.
             int edgeCount = 0;
 
             switch (entityQuadrant)
@@ -754,10 +730,9 @@ public partial class Plugin
                     entityEdges[edgeCount++] = entityEdges[7];
                     break;
                 default:
-                    break;
+                    goto SKIP;
             }
 
-            // Checks if an entity is visible by testing its edges against shadows.
             for (int edgeIndex = 0; edgeIndex < edgeCount; edgeIndex++)
             {
                 clippingEdges.AddLast(entityEdges[edgeIndex]);
@@ -774,8 +749,6 @@ public partial class Plugin
                     {
                         PooledLinkedListNode nextClipNode = clippingEdges.Next(clipNode);
                         ref readonly Segment edge = ref clippingEdges.ValueRef(clipNode);
-                        // The reference above must not outlive this block: the insertion below can grow the backing
-                        // array of the list and invalidate it.
                         int clipCount = edge.ClipFrom(shadow, edgeClipBuffer);
                         if (clipCount != 1 || edge != edgeClipBuffer[0])
                         {
@@ -788,7 +761,6 @@ public partial class Plugin
                         clipNode = nextClipNode;
                     } while (clipNode.IsValid);
 
-                    // Nothing left of this edge to clip, so the shadows behind it cannot change that.
                     if (clippingEdges.Count == 0) { break; }
                 }
 
