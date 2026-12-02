@@ -859,6 +859,7 @@ public partial class Plugin
         Span<Segment> edgeClipBuffer = stackalloc Segment[3];
         Span<int> shadowIndices = CollectionsMarshal.AsSpan(sortedShadowIndices);
         using var clippingEdgesLease = segmentListPool.RentLease(out PooledLinkedList<Segment> clippingEdges);
+        Vector2 viewPosition = ViewPosHijacked;
         int entitiesCulled = 0;
         long pairs = 0;
         long quadrantRejects = 0;
@@ -942,31 +943,41 @@ public partial class Plugin
                 continue;
             }
 
-            Vector2 leftTop = new(entityAABB.X, entityAABB.Y);
-            Vector2 rightTop = new(entityAABB.X + entityAABB.Width, entityAABB.Y);
-            Vector2 leftBottom = new(entityAABB.X, entityAABB.Y - entityAABB.Height);
-            Vector2 rightBottom = new(rightTop.X, leftBottom.Y);
+            float xMin = entityAABB.X;
+            float xMax = entityAABB.X + entityAABB.Width;
+            if (xMin > xMax) { (xMin, xMax) = (xMax, xMin); }
+
+            float yMin = entityAABB.Y - entityAABB.Height;
+            float yMax = entityAABB.Y;
+            if (yMin > yMax) { (yMin, yMax) = (yMax, yMin); }
+
+            Vector2 leftTop = new(xMin, yMax);
+            Vector2 rightTop = new(xMax, yMax);
+            Vector2 leftBottom = new(xMin, yMin);
+            Vector2 rightBottom = new(xMax, yMin);
 
             entityEdges[4] = new Segment(leftTop, rightTop);
             entityEdges[5] = new Segment(rightTop, rightBottom);
             entityEdges[6] = new Segment(rightBottom, leftBottom);
             entityEdges[7] = new Segment(leftBottom, leftTop);
 
+            bool left = xMin - viewPosition.X <= 0.0f;
+            bool right = xMax - viewPosition.X >= 0.0f;
+            bool bottom = yMin - viewPosition.Y <= 0.0f;
+            bool top = yMax - viewPosition.Y >= 0.0f;
+
+            if (left && right && bottom && top) { goto SKIP; }
+
             Quadrant entityQuadrant = Quadrant.None;
-            int numCoveredQuadrants = 0;
-            for (int quadrantIndex = 0; quadrantIndex < quadrants.Length; quadrantIndex++)
+            if (right)
             {
-                ref readonly QuadrantRayRange quadrant = ref quadrants[quadrantIndex];
-                for (int edgeIndex = 4; edgeIndex < 8; edgeIndex++)
-                {
-                    ref readonly Segment edge = ref entityEdges[edgeIndex];
-                    if (edge.IntersectWith(quadrant.Range))
-                    {
-                        if (++numCoveredQuadrants > 2) { goto SKIP; }
-                        entityQuadrant |= quadrant.Quadrant;
-                        break;
-                    }
-                }
+                if (top) { entityQuadrant |= Quadrant.RightTop; }
+                if (bottom) { entityQuadrant |= Quadrant.RightBottom; }
+            }
+            if (left)
+            {
+                if (top) { entityQuadrant |= Quadrant.LeftTop; }
+                if (bottom) { entityQuadrant |= Quadrant.LeftBottom; }
             }
 
             int edgeCount = 0;
@@ -1002,7 +1013,7 @@ public partial class Plugin
                     entityEdges[edgeCount++] = entityEdges[7];
                     break;
                 default:
-                    break;
+                    goto SKIP;
             }
 
             for (int edgeIndex = 0; edgeIndex < edgeCount; edgeIndex++)
